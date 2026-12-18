@@ -45,6 +45,36 @@ def target_user(update):
     m=update.effective_message
     return m.reply_to_message.from_user if m and m.reply_to_message and m.reply_to_message.from_user else None
 
+async def check_target_authority(update, context, target):
+    actor = update.effective_user
+    chat_id = update.effective_chat.id
+    if not target:
+        return False
+    if target.id == actor.id:
+        await update.effective_message.reply_text("You cannot use moderation commands on yourself.")
+        return False
+    if target.id == context.bot.id:
+        await update.effective_message.reply_text("I cannot moderate myself.")
+        return False
+    try:
+        actor_member = await context.bot.get_chat_member(chat_id, actor.id)
+        target_member = await context.bot.get_chat_member(chat_id, target.id)
+        actor_status = actor_member.status
+        target_status = target_member.status
+        if target_status == "creator":
+            await update.effective_message.reply_text("The group owner cannot be moderated by this command.")
+            return False
+        if target_status == "administrator" and actor_status != "creator":
+            await update.effective_message.reply_text("Only the group owner can moderate another admin.")
+            return False
+        if actor_status not in ("creator", "administrator"):
+            await update.effective_message.reply_text("You do not have permission to moderate this member.")
+            return False
+        return True
+    except Exception:
+        await update.effective_message.reply_text("Could not verify member ranks. No action was taken.")
+        return False
+
 def parse_duration(s):
     m=re.fullmatch(r"(\d+)([mhd])",s.lower())
     if not m: return None
@@ -152,6 +182,8 @@ async def moderation(update,context):
                 except Exception: pass
         return await m.reply_text("Report sent to reachable admins.")
     if not target: return await m.reply_text("Reply to the member's message first.")
+    if cmd in ("ban", "kick", "mute", "unmute", "promote", "demote"):
+        if not await check_target_authority(update, context, target): return
     try:
         if cmd=="ban": await context.bot.ban_chat_member(m.chat_id,target.id)
         elif cmd=="kick":
@@ -172,15 +204,30 @@ async def warn(update,context):
     if not await require_admin(update,context): return
     target=target_user(update)
     if not target: return await update.effective_message.reply_text("Reply to a member with /warn.")
+    if target.id == update.effective_user.id:
+        return await update.effective_message.reply_text("You cannot warn yourself.")
+    if not await check_target_authority(update, context, target): return
     n=db.add_warning(update.effective_chat.id,target.id)
-    await update.effective_message.reply_text(f"⚠️ {target.full_name}: warning {n}/3.")
-    if n>=3:
-        try: await context.bot.restrict_chat_member(update.effective_chat.id,target.id,ChatPermissions(can_send_messages=False),until_date=datetime.now().astimezone()+timedelta(hours=1))
-        except Exception: pass
+    if n in (1,2,4):
+        return await update.effective_message.reply_text(f"⚠️ {target.full_name}: warning {n}/5.")
+    if n == 3:
+        try:
+            await context.bot.restrict_chat_member(update.effective_chat.id,target.id,ChatPermissions(can_send_messages=False),until_date=datetime.now().astimezone()+timedelta(hours=1))
+            return await update.effective_message.reply_text(f"🔇 {target.full_name}: warning 3/5. Muted for 1 hour.")
+        except Exception as e:
+            return await update.effective_message.reply_text(f"Warning 3/5 recorded, but mute failed: {type(e).__name__}.")
+    if n >= 5:
+        try:
+            await context.bot.ban_chat_member(update.effective_chat.id,target.id)
+            return await update.effective_message.reply_text(f"⛔ {target.full_name}: warning 5/5. Banned.")
+        except Exception as e:
+            return await update.effective_message.reply_text(f"Warning 5/5 recorded, but ban failed: {type(e).__name__}.")
 
 async def warnings(update,context):
+    if not await require_admin(update,context): return
     target=target_user(update) or update.effective_user
-    await update.effective_message.reply_text(f"Warnings: {db.warning_count(update.effective_chat.id,target.id)}")
+    await update.effective_message.reply_text(f"Warnings: {db.warning_count(update.effective_chat.id,target.id)}/5")
+
 
 async def welcome_toggle(update,context):
     if not await require_admin(update,context): return
@@ -220,7 +267,7 @@ async def filter_admin(update,context):
     src=m.reply_to_message
     kind="text" if src.text else "photo" if src.photo else "sticker" if src.sticker else "animation" if src.animation else "video" if src.video else "document" if src.document else "voice" if src.voice else "audio" if src.audio else "caption" if src.caption else "other"
     udb.save_media_filter(m.chat_id,key,src.chat_id,src.message_id,kind,update.effective_user.id)
-    await m.reply_text(f"Saved media filter '{key}' ({kind}). Type this keyword in a message to replay the saved media.")
+    await m.reply_text(f"Saved media filter '{key}' ({kind}). Send the exact keyword to trigger it.")
 
 async def filters_list(update,context):
     rows=udb.list_media_filters(update.effective_chat.id)
@@ -358,47 +405,76 @@ async def qs(update,context):
         text=" ".join(context.args); entities=[]; sender=update.effective_user.full_name; date=m.date
     if text is None or text=="": return await m.reply_text("Reply to a text/caption or use /qs your text.")
     try:
-        for i,b in enumerate(render_qs(sender,text,date.astimezone().strftime("%I:%M %p"),entities),1):
+        avatar_bytes=None
+        source_user=original.from_user if original and original.from_user else (update.effective_user if not original else None)
+        if source_user:
+            try:
+                photos=await context.bot.get_user_profile_photos(source_user.id,limit=1)
+                if photos.total_count and photos.photos:
+                    photo=photos.photos[0][-1]
+                    tgfile=await context.bot.get_file(photo.file_id)
+                    avatar_bytes=bytes(await tgfile.download_as_bytearray())
+            except Exception:
+                avatar_bytes=None
+        for i,b in enumerate(render_qs(sender,text,date.astimezone().strftime("%I:%M %p"),entities,avatar_bytes=avatar_bytes),1):
             await m.reply_sticker(InputFile(b,filename=f"ares_qs_{i}.webp"))
     except Exception as e:
         log.exception("QS render failed"); await m.reply_text(f"QS failed: {type(e).__name__}")
 
-async def download_public_link(message, url):
-    """Download one publicly accessible media URL and return it to the same chat."""
-    url=url.rstrip(".,!?;:)]}>")
+
+async def ask(update,context):
+    m=update.effective_message
+    if not m.reply_to_message:
+        return await m.reply_text("Reply to a message with /ask so I can look up its context.")
+    query=(m.reply_to_message.text or m.reply_to_message.caption or "").strip()
+    if not query:
+        return await m.reply_text("The replied message has no searchable text.")
+    await m.reply_text("🔎 Searching public sources…")
+    def lookup():
+        import urllib.parse, urllib.request
+        q=urllib.parse.quote(query[:400])
+        req=urllib.request.Request("https://html.duckduckgo.com/html/?q="+q,headers={"User-Agent":"Mozilla/5.0"})
+        with urllib.request.urlopen(req,timeout=12) as r:
+            page=r.read().decode("utf-8","ignore")
+        results=[]
+        for block in re.findall(r'<div class="result__body">(.*?)</div>\s*</div>',page,re.S)[:3]:
+            title=re.search(r'class="result__a"[^>]*>(.*?)</a>',block,re.S)
+            link=re.search(r'class="result__a"[^>]*href="([^"]+)"',block,re.S)
+            snippet=re.search(r'class="result__snippet"[^>]*>(.*?)</a>',block,re.S)
+            clean=lambda x: re.sub(r"<[^>]+>","",x or "").replace("&amp;","&").replace("&quot;",'"').strip()
+            if title and link:
+                results.append((clean(title.group(1)),link.group(1),clean(snippet.group(1)) if snippet else ""))
+        return results
+    try:
+        results=await asyncio.to_thread(lookup)
+        if not results:
+            return await m.reply_text("No useful public search results found. Try a more specific message.")
+        lines=["📘 **Message context**",query[:350],"","**What public sources say:**"]
+        for title,url,snippet in results[:2]:
+            if snippet: lines.append("• "+snippet[:300])
+            lines.append(url)
+        lines.append("\\n_Source-based lookup, not a definitive AI answer._")
+        await m.reply_text("\\n".join(lines),disable_web_page_preview=True)
+    except Exception as e:
+        await m.reply_text(f"Search unavailable right now ({type(e).__name__}).")
+
+async def dl(update,context):
+    if not context.args: return await update.effective_message.reply_text("Usage: /dl public_url")
+    url=context.args[0]
     parsed=urlparse(url)
-    if parsed.scheme!="https" or not parsed.netloc:
-        return await message.reply_text("Only valid HTTPS public links are accepted.")
-    status=await message.reply_text("⏳ Checking public link…")
+    if parsed.scheme!="https" or not parsed.netloc: return await update.effective_message.reply_text("Only valid HTTPS public links are accepted.")
+    await update.effective_message.reply_text("⏳ Checking public link…")
     try:
         import yt_dlp
         with tempfile.TemporaryDirectory() as td:
-            limit=MAX_DOWNLOAD_MB*1024*1024
-            opts={"outtmpl":td+"/%(title).80s.%(ext)s","format":f"best[filesize<={limit}]/best","max_filesize":limit,"noplaylist":True,"quiet":True,"no_warnings":True}
-            with yt_dlp.YoutubeDL(opts) as y:
-                await asyncio.to_thread(y.download,[url])
-            paths=[p for p in Path(td).glob("*") if p.is_file()]
-            if not paths:
-                return await status.edit_text("No downloadable media found, or the source does not allow access.")
+            opts={"outtmpl":td+"/%(title).80s.%(ext)s","format":"best[filesize<="+str(MAX_DOWNLOAD_MB*1024*1024)+"]/best","max_filesize":MAX_DOWNLOAD_MB*1024*1024,"noplaylist":True,"quiet":True,"no_warnings":True}
+            with yt_dlp.YoutubeDL(opts) as y: y.download([url])
+            paths=list(Path(td).glob("*"))
+            if not paths: return await update.effective_message.reply_text("No downloadable file found or source blocks access.")
             p=paths[0]
-            if p.stat().st_size>limit:
-                return await status.edit_text(f"File exceeds the configured {MAX_DOWNLOAD_MB} MB limit.")
-            with p.open("rb") as f:
-                await message.reply_document(InputFile(f,filename=p.name),read_timeout=60,write_timeout=60)
-            await status.delete()
-    except Exception as e:
-        log.info("Public download failed: %s",type(e).__name__)
-        await status.edit_text(f"Download unavailable: {type(e).__name__}. Only publicly accessible media is supported; no private/DRM bypass.")
-
-async def dl(update,context):
-    m=update.effective_message
-    url=context.args[0] if context.args else None
-    if not url and m.reply_to_message:
-        found=re.search(r"https://[^\s<>]+",m.reply_to_message.text or m.reply_to_message.caption or "")
-        url=found.group(0) if found else None
-    if not url:
-        return await m.reply_text("Usage: /dl https://public-media-link (or reply to a message containing a link with /dl).")
-    await download_public_link(m,url)
+            if p.stat().st_size>MAX_DOWNLOAD_MB*1024*1024: return await update.effective_message.reply_text("File exceeds configured size limit.")
+            with p.open("rb") as f: await update.effective_message.reply_document(InputFile(f,filename=p.name),read_timeout=60,write_timeout=60)
+    except Exception as e: await update.effective_message.reply_text(f"Download unavailable: {type(e).__name__}. No private/DRM bypass is supported.")
 
 async def welcome(update,context):
     chat=update.effective_chat
@@ -437,24 +513,15 @@ async def track(update,context):
         return
     text=(m.text or "").strip().lower()
     if text:
-        # Match a saved media keyword as a whole word/phrase, including inside a sentence.
-        for row in udb.list_media_filters(m.chat_id):
-            key=row["keyword"].strip().lower()
-            if key and re.search(r"(?<!\w)"+re.escape(key)+r"(?!\w)",text):
-                media_row=udb.get_media_filter(m.chat_id,key)
-                if media_row:
-                    try: await context.bot.copy_message(chat_id=m.chat_id,from_chat_id=media_row["source_chat"],message_id=media_row["message_id"])
-                    except Exception: log.exception("media filter copy failed")
-                    return
+        media_row=udb.get_media_filter(m.chat_id,text)
+        if media_row:
+            try: await context.bot.copy_message(chat_id=m.chat_id,from_chat_id=media_row['source_chat'],message_id=media_row['message_id'])
+            except Exception: log.exception("media filter copy failed")
+            return
         for row in db.list_filters(m.chat_id):
             response=db.get_filter(m.chat_id,row["keyword"])
-            if row["keyword"] and re.search(r"(?<!\w)"+re.escape(row["keyword"].lower())+r"(?!\w)",text):
+            if row["keyword"] in text:
                 await m.reply_text(response); break
-        # Automatically download supported public media links pasted as ordinary messages.
-        link=re.search(r"https://[^\s<>]+",m.text or "")
-        if link:
-            await download_public_link(m,link.group(0))
-            return
         if text.startswith("/"): return
         for entity in m.entities or []:
             if entity.type=="mention": pass
@@ -541,7 +608,7 @@ def main():
       ("warn",warn),("warnings",warnings),("welcome_on",welcome_toggle),("welcome_off",welcome_toggle),("goodbye_on",goodbye_toggle),("goodbye_off",goodbye_toggle),("antilink_on",antilink_toggle),("antilink_off",antilink_toggle),("setrules",setrules),("rules",rules),
       ("filter",filter_admin),("filters",filters_list),("delfilter",delfilter),("stop",stop_filter),("filterinfo",filter_meta),("tr",tr_cmd),("rep",rep_cmd),("leaderboard",leaderboard), ("set_welcome_image",media_config),("set_goodbye_image",media_config),("set_group_photo",media_config),("set_action",media_config),("media_settings",media_config),("reset_media",media_config),("note",note_admin),("get",get_note),("delnote",delnote),("afk",afk),
       ("love",fun),("ship",fun),("slap",fun),("hug",fun),("kiss",fun),("poke",fun),("pat",fun),("wave",fun),("cuddle",fun),("highfive",fun),("bonk",fun),("dance",fun),("cry",fun),("laugh",fun),("smile",fun),("roast",fun),("compliment",fun),("truth",fun),("dare",fun),("8ball",fun),("roll",fun),("coin",fun),("joke",fun),("quote",fun),("meme",fun),
-      ("qr",qr_cmd),("translate",translate),("wiki",wiki),("weather",weather),("sticker",sticker),("toimg",toimg),("qs",qs),("dl",dl)]:
+      ("qr",qr_cmd),("ask",ask),("translate",translate),("wiki",wiki),("weather",weather),("sticker",sticker),("toimg",toimg),("qs",qs),("dl",dl)]:
         app.add_handler(CommandHandler(name,fn))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,welcome))
     app.add_handler(MessageHandler(filters.StatusUpdate.LEFT_CHAT_MEMBER,goodbye))

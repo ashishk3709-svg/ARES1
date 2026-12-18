@@ -63,7 +63,7 @@ def draw_text(draw, xy, text, fnt, fill, emoji=False):
     try: draw.text(xy,text,font=fnt,fill=fill,embedded_color=emoji)
     except (TypeError, OSError): draw.text(xy,text,font=fnt,fill=fill)
 
-def render(name, message, timestamp, entities=None):
+def render(name, message, timestamp, entities=None, avatar_bytes=None):
     message=(message or "").strip()
     if not message: raise ValueError("Empty message")
     probe=Image.new("RGBA",(512,512)); pd=ImageDraw.Draw(probe)
@@ -93,6 +93,14 @@ def render(name, message, timestamp, entities=None):
         d.rounded_rectangle((24,top+6,488,bottom+6),radius=30,fill=(0,0,0,80))
         d.rounded_rectangle((24,top,488,bottom),radius=30,fill="#102333",outline="#2C4B63",width=3)
         x=54; baseline=top+47
+        if avatar_bytes:
+            try:
+                avatar=Image.open(io.BytesIO(avatar_bytes)).convert("RGBA").resize((42,42))
+                mask=Image.new("L",(42,42),0); ImageDraw.Draw(mask).ellipse((0,0,41,41),fill=255)
+                im.paste(avatar,(48,top+24),mask)
+                x=101
+            except Exception:
+                x=54
         for g in graphemes((name or "Unknown")[:58]):
             em=emoji_cluster(g); f=emoji_font(29) if em else font(23,"bold")
             try: b=d.textbbox((0,0),g,font=f,embedded_color=em)

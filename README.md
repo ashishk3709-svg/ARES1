@@ -49,10 +49,10 @@ Make ARES a group admin. For moderation, grant the corresponding delete/restrict
 ## Security
 Keep `.env`, `ares.db`, logs and backups private. If a bot token was ever exposed, revoke it through @BotFather and use a fresh token. This ZIP intentionally excludes `.env` and databases.
 
-## Link downloads and keyword media filters
 
-- `/dl https://public-link` downloads supported, publicly accessible media and returns it to the chat. You can also reply to a message containing an HTTPS link with `/dl`.
-- Pasting an HTTPS media link as a normal group message also triggers an automatic download attempt.
-- Downloads are limited by `MAX_DOWNLOAD_MB` (default 45 MB). Private, login-gated, DRM-protected, or access-controlled sources are not bypassed.
-- To save a sticker or other supported message as a keyword response, reply to that message with `/filter keyword` (admin only). When the keyword appears as a whole word or phrase in a later group message, ARES copies the original saved message back into the chat.
-- `/filters` lists saved media keywords; `/delfilter keyword` removes one.
+## Consolidated moderation and quote upgrades
+- `/warn` sequence: warnings 1 and 2 are warnings; warning 3 applies a one-hour mute; warning 4 is a warning; warning 5 applies a ban.
+- Self-moderation is blocked. Member-rank checks protect the group owner and prevent non-owner admins from moderating another admin. Telegram may still reject actions based on its own permissions.
+- `/warnings` is admin-only.
+- `/qs` attempts to fetch the original sender's Telegram profile photo and places it in the quote card; it falls back to a text-only card if the photo is unavailable.
+- `/ask` searches public web snippets for a replied-to message and returns source links. It is a source lookup, not a full AI explanation or guaranteed translation.
