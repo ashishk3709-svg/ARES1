@@ -1,0 +1,5 @@
+python-telegram-bot==22.8
+Pillow>=11.0.0
+python-dotenv>=1.0.1
+qrcode[pil]>=8.0
+yt-dlp>=2025.1.15
