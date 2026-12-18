@@ -1,7 +1,7 @@
 import io, os, unicodedata
 from PIL import Image, ImageDraw, ImageFont
 
-FONT_DIRS = ["/system/fonts", "/system_ext/fonts", "/data/data/com.termux/files/usr/share/fonts"]
+FONT_DIRS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"), "/system/fonts", "/system_ext/fonts", "/data/data/com.termux/files/usr/share/fonts"]
 EMOJI_CANDIDATES = ["NotoColorEmoji.ttf", "NotoEmoji-Regular.ttf", "NotoSansSymbols2-Regular.ttf"]
 TEXT_CANDIDATES = ["NotoSansMath-Regular.ttf", "NotoSans-Regular.ttf", "NotoSansCJK-Regular.ttc", "NotoSerif-Regular.ttf", "Roboto-Regular.ttf", "DroidSans.ttf"]
 BOLD_CANDIDATES = ["NotoSans-Bold.ttf", "Roboto-Bold.ttf"]
