@@ -10,7 +10,7 @@ from telegram.ext import (
     ContextTypes, filters
 )
 
-from ares.config import TOKEN, BOT_NAME, MAX_DOWNLOAD_MB
+from ares.config import TOKEN, BOT_NAME, MAX_DOWNLOAD_MB, GEMINI_API_KEY, GEMINI_MODEL
 from ares import db
 from ares import upgrade_db as udb
 from ares.qs import render as render_qs
@@ -422,41 +422,51 @@ async def qs(update,context):
         log.exception("QS render failed"); await m.reply_text(f"QS failed: {type(e).__name__}")
 
 
-async def ask(update,context):
-    m=update.effective_message
-    if not m.reply_to_message:
-        return await m.reply_text("Reply to a message with /ask so I can look up its context.")
-    query=(m.reply_to_message.text or m.reply_to_message.caption or "").strip()
-    if not query:
-        return await m.reply_text("The replied message has no searchable text.")
-    await m.reply_text("🔎 Searching public sources…")
-    def lookup():
-        import urllib.parse, urllib.request
-        q=urllib.parse.quote(query[:400])
-        req=urllib.request.Request("https://html.duckduckgo.com/html/?q="+q,headers={"User-Agent":"Mozilla/5.0"})
-        with urllib.request.urlopen(req,timeout=12) as r:
-            page=r.read().decode("utf-8","ignore")
-        results=[]
-        for block in re.findall(r'<div class="result__body">(.*?)</div>\s*</div>',page,re.S)[:3]:
-            title=re.search(r'class="result__a"[^>]*>(.*?)</a>',block,re.S)
-            link=re.search(r'class="result__a"[^>]*href="([^"]+)"',block,re.S)
-            snippet=re.search(r'class="result__snippet"[^>]*>(.*?)</a>',block,re.S)
-            clean=lambda x: re.sub(r"<[^>]+>","",x or "").replace("&amp;","&").replace("&quot;",'"').strip()
-            if title and link:
-                results.append((clean(title.group(1)),link.group(1),clean(snippet.group(1)) if snippet else ""))
-        return results
+async def ask(update, context):
+    m = update.effective_message
+    question = " ".join(context.args).strip()
+    replied = m.reply_to_message
+    context_text = ""
+    if replied:
+        context_text = (replied.text or replied.caption or "").strip()
+
+    if not question and not context_text:
+        return await m.reply_text("Usage: /ask your question — or reply to a message with /ask")
+
+    if not GEMINI_API_KEY:
+        return await m.reply_text("Gemini API key is missing from .env.")
+
+    prompt = (
+        "Answer clearly and accurately. If unsure, say so.\n"
+        f"Message context: {context_text[:3000]}\n"
+        f"Question: {question or 'Explain the message.'}"
+    )
+    await m.reply_text("✨ Gemini is thinking...")
+
+    def generate():
+        import json
+        import urllib.request
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        data = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": 900}
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(data).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=35) as response:
+            result = json.loads(response.read().decode())
+        parts = result["candidates"][0]["content"]["parts"]
+        return "".join(p.get("text", "") for p in parts).strip()
+
     try:
-        results=await asyncio.to_thread(lookup)
-        if not results:
-            return await m.reply_text("No useful public search results found. Try a more specific message.")
-        lines=["📘 **Message context**",query[:350],"","**What public sources say:**"]
-        for title,url,snippet in results[:2]:
-            if snippet: lines.append("• "+snippet[:300])
-            lines.append(url)
-        lines.append("\\n_Source-based lookup, not a definitive AI answer._")
-        await m.reply_text("\\n".join(lines),disable_web_page_preview=True)
+        answer = await asyncio.to_thread(generate)
+        await m.reply_text(answer[:3900] if answer else "Gemini returned an empty answer.")
     except Exception as e:
-        await m.reply_text(f"Search unavailable right now ({type(e).__name__}).")
+        await m.reply_text(f"Gemini request failed: {type(e).__name__}")
 
 async def dl(update,context):
     if not context.args: return await update.effective_message.reply_text("Usage: /dl public_url")
