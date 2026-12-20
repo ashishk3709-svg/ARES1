@@ -423,6 +423,10 @@ async def qs(update,context):
 
 
 async def ask(update, context):
+    import json
+    import urllib.request
+    import urllib.error
+
     m = update.effective_message
     question = " ".join(context.args).strip()
     replied = m.reply_to_message
@@ -432,7 +436,6 @@ async def ask(update, context):
 
     if not question and not context_text:
         return await m.reply_text("Usage: /ask your question — or reply to a message with /ask")
-
     if not GEMINI_API_KEY:
         return await m.reply_text("Gemini API key is missing from .env.")
 
@@ -441,11 +444,9 @@ async def ask(update, context):
         f"Message context: {context_text[:3000]}\n"
         f"Question: {question or 'Explain the message.'}"
     )
-    await m.reply_text("✨ Gemini is thinking...")
+    status = await m.reply_text("✨ Gemini is thinking...")
 
     def generate():
-        import json
-        import urllib.request
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
         data = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -457,16 +458,24 @@ async def ask(update, context):
             headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=35) as response:
+        with urllib.request.urlopen(req, timeout=90) as response:
             result = json.loads(response.read().decode())
-        parts = result["candidates"][0]["content"]["parts"]
-        return "".join(p.get("text", "") for p in parts).strip()
+        return "".join(
+            part.get("text", "")
+            for part in result["candidates"][0]["content"]["parts"]
+        ).strip()
 
     try:
         answer = await asyncio.to_thread(generate)
-        await m.reply_text(answer[:3900] if answer else "Gemini returned an empty answer.")
+        await status.edit_text(answer[:3900] if answer else "Gemini returned an empty answer.")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:1200]
+        await status.edit_text(f"Gemini HTTP error {e.code}: {detail}")
+    except TimeoutError:
+        await status.edit_text("Gemini timed out after 90 seconds. Check FadeHost network access.")
     except Exception as e:
-        await m.reply_text(f"Gemini request failed: {type(e).__name__}")
+        await status.edit_text(f"Gemini error: {type(e).__name__}: {str(e)[:500]}")
+
 
 async def dl(update,context):
     if not context.args: return await update.effective_message.reply_text("Usage: /dl public_url")
